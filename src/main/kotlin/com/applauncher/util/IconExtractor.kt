@@ -21,11 +21,12 @@ object IconExtractor {
     private val fileSystemView: FileSystemView by lazy { FileSystemView.getFileSystemView() }
 
     suspend fun getIconBitmap(path: String, size: Int = 32): ImageBitmap? {
-        iconCache[path]?.let { return it }
+        val key = cacheKey(path, size)
+        iconCache[key]?.let { return it }
 
         return loadingSemaphore.withPermit {
             // Double-check after acquiring permit
-            iconCache[path]?.let { return@withPermit it }
+            iconCache[key]?.let { return@withPermit it }
 
             withContext(Dispatchers.IO) {
                 try {
@@ -36,7 +37,7 @@ object IconExtractor {
                     val buffered = iconToBufferedImage(icon)
                     val resized = resizeImage(buffered, size, size)
                     val bitmap = resized.toComposeImageBitmap()
-                    iconCache[path] = bitmap
+                    iconCache[key] = bitmap
                     bitmap
                 } catch (e: Exception) {
                     null
@@ -45,12 +46,17 @@ object IconExtractor {
         }
     }
 
+    // 表示サイズごとにキャッシュキーを分ける事で、グリッド表示時の
+    // 引き伸ばし（ぼやけ）を防ぐ
+    private fun cacheKey(path: String, size: Int): String = "$path@$size"
+
     fun clearCache() {
         iconCache.clear()
     }
 
     fun evict(path: String) {
-        iconCache.remove(path)
+        // サイズ別キャッシュのため、そのパスの全エントリを削除する
+        iconCache.keys.removeAll { it == path || it.startsWith("$path@") }
     }
 
     private fun iconToBufferedImage(icon: Icon): BufferedImage {

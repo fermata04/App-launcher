@@ -49,22 +49,48 @@ fun MainScreen(state: AppLauncherState, onExitApplication: () -> Unit = {}) {
     var editingApp by remember { mutableStateOf<AppEntry?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var isDropTargetActive by remember { mutableStateOf(false) }
-    var snackbarMessage by remember { mutableStateOf<String?>(null) }
+    // 第二要素は「取り消し」アクション（削除の取り消しなどで使用）
+    var snackbarMessage by remember { mutableStateOf<Pair<String, (() -> Unit)?>?>(null) }
     val updateState by UpdateChecker.state.collectAsState()
     var showUpdateDialog by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
     // ドラッグオフセットの追跡（IDベース）
     var dragOffsets by remember { mutableStateOf(mapOf<String, Float>()) }
+    // 各項目の実測高さ（IDベース）。ドラッグ中の行番号計算に使う
+    var itemHeights by remember { mutableStateOf(mapOf<String, Float>()) }
 
     val isDragEnabled = sortMode == SortMode.MANUAL && selectedTag == null && searchQuery.isBlank()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(snackbarMessage) {
-        snackbarMessage?.let {
-            snackbarHostState.showSnackbar(it)
+        snackbarMessage?.let { (text, undo) ->
+            val result = snackbarHostState.showSnackbar(
+                message = text,
+                actionLabel = if (undo != null) "取り消す" else null
+            )
+            if (undo != null && result == SnackbarResult.ActionPerformed) undo()
             snackbarMessage = null
+        }
+    }
+
+    // ウィンドウへのドロップ結果をスナックバーで報告する
+    LaunchedEffect(Unit) {
+        GlobalDropHandler.onFilesDropped = { files ->
+            if (files.isEmpty()) {
+                snackbarMessage = "対応しているファイル（.exe / .bat / .cmd / .lnk）がありません" to null
+            } else {
+                val already = files.count { f ->
+                    apps.any { it.path.equals(f.absolutePath, ignoreCase = true) }
+                }
+                val added = files.size - already
+                snackbarMessage = if (already > 0) {
+                    "$added 件追加しました（$already 件は既に登録済み）" to null
+                } else {
+                    "${files.size} 件のアプリを追加しました" to null
+                }
+            }
         }
     }
 
@@ -277,14 +303,17 @@ fun MainScreen(state: AppLauncherState, onExitApplication: () -> Unit = {}) {
                                         onLaunch = {
                                             if (ProcessLauncher.launch(app)) {
                                                 state.recordLaunch(app.id)
-                                                snackbarMessage = "${app.name} を起動しました"
+                                                snackbarMessage = "${app.name} を起動しました" to null
                                             } else {
-                                                snackbarMessage = "${app.name} の起動に失敗しました"
+                                                snackbarMessage = "${app.name} の起動に失敗しました" to null
                                             }
                                         },
                                         onRemove = {
+                                            val index = apps.indexOfFirst { it.id == app.id }
                                             state.removeApp(app.id)
-                                            snackbarMessage = "${app.name} を削除しました"
+                                            snackbarMessage = "${app.name} を削除しました" to {
+                                                state.insertAppAt(app, if (index >= 0) index else apps.size)
+                                            }
                                         },
                                         onEdit = { editingApp = app },
                                         modifier = Modifier.size(72.dp)
@@ -369,14 +398,17 @@ fun MainScreen(state: AppLauncherState, onExitApplication: () -> Unit = {}) {
                                     onLaunch = {
                                         if (ProcessLauncher.launch(app)) {
                                             state.recordLaunch(app.id)
-                                            snackbarMessage = "${app.name} を起動しました"
+                                            snackbarMessage = "${app.name} を起動しました" to null
                                         } else {
-                                            snackbarMessage = "${app.name} の起動に失敗しました"
+                                            snackbarMessage = "${app.name} の起動に失敗しました" to null
                                         }
                                     },
                                     onRemove = {
+                                        val index = apps.indexOfFirst { it.id == app.id }
                                         state.removeApp(app.id)
-                                        snackbarMessage = "${app.name} を削除しました"
+                                        snackbarMessage = "${app.name} を削除しました" to {
+                                            state.insertAppAt(app, if (index >= 0) index else apps.size)
+                                        }
                                     },
                                     onEdit = { editingApp = app },
                                     onDragStart = {
@@ -388,7 +420,8 @@ fun MainScreen(state: AppLauncherState, onExitApplication: () -> Unit = {}) {
                                         dragOffsets = dragOffsets + (app.id to currentOffset)
                                         val currentAppIndex = state.getAppIndex(app.id)
                                         if (currentAppIndex >= 0) {
-                                            val itemHeight = 72f
+                                            // 実測高さを使う（タグ行の有無で高さが変わるため）
+                                            val itemHeight = itemHeights[app.id] ?: 72f
                                             val draggedItems = (currentOffset / itemHeight).toInt()
                                             val newIndex = (currentAppIndex + draggedItems).coerceIn(0, displayApps.size - 1)
                                             state.updateDragPosition(newIndex)
@@ -397,6 +430,11 @@ fun MainScreen(state: AppLauncherState, onExitApplication: () -> Unit = {}) {
                                     onDragEnd = {
                                         state.endDrag()
                                         dragOffsets = emptyMap()
+                                    },
+                                    onHeightChanged = { h ->
+                                        if (itemHeights[app.id] != h) {
+                                            itemHeights = itemHeights + (app.id to h)
+                                        }
                                     },
                                     modifier = Modifier.animateItem(
                                         fadeInSpec = null,
@@ -428,14 +466,17 @@ fun MainScreen(state: AppLauncherState, onExitApplication: () -> Unit = {}) {
                                     onLaunch = {
                                         if (ProcessLauncher.launch(app)) {
                                             state.recordLaunch(app.id)
-                                            snackbarMessage = "${app.name} を起動しました"
+                                            snackbarMessage = "${app.name} を起動しました" to null
                                         } else {
-                                            snackbarMessage = "${app.name} の起動に失敗しました"
+                                            snackbarMessage = "${app.name} の起動に失敗しました" to null
                                         }
                                     },
                                     onRemove = {
+                                        val index = apps.indexOfFirst { it.id == app.id }
                                         state.removeApp(app.id)
-                                        snackbarMessage = "${app.name} を削除しました"
+                                        snackbarMessage = "${app.name} を削除しました" to {
+                                            state.insertAppAt(app, if (index >= 0) index else apps.size)
+                                        }
                                     },
                                     onEdit = { editingApp = app }
                                 )
@@ -456,7 +497,7 @@ fun MainScreen(state: AppLauncherState, onExitApplication: () -> Unit = {}) {
             onSave = { updatedApp ->
                 state.updateApp(updatedApp)
                 editingApp = null
-                snackbarMessage = "${updatedApp.name} を更新しました"
+                snackbarMessage = "${updatedApp.name} を更新しました" to null
             }
         )
     }
@@ -468,9 +509,13 @@ fun MainScreen(state: AppLauncherState, onExitApplication: () -> Unit = {}) {
             allTags = allTags,
             onDismiss = { showAddDialog = false },
             onSave = { newApp ->
-                state.addApp(newApp)
+                val added = state.addApp(newApp)
                 showAddDialog = false
-                snackbarMessage = "${newApp.name} を追加しました"
+                snackbarMessage = if (added) {
+                    "${newApp.name} を追加しました" to null
+                } else {
+                    "${newApp.name} は既に登録済みです" to null
+                }
             }
         )
     }
@@ -499,7 +544,7 @@ fun MainScreen(state: AppLauncherState, onExitApplication: () -> Unit = {}) {
                     if (UpdateChecker.silentInstallAndRestart(current.installerFile)) {
                         onExitApplication()
                     } else {
-                        snackbarMessage = "アップデートの起動に失敗しました"
+                        snackbarMessage = "アップデートの起動に失敗しました" to null
                     }
                 }
             }

@@ -6,9 +6,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import com.applauncher.util.AppLogger
+import com.applauncher.util.IconExtractor
 import java.io.File
 import java.nio.file.FileSystems
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.AclEntry
 import java.nio.file.attribute.AclEntryPermission
 import java.nio.file.attribute.AclEntryType
@@ -97,20 +99,57 @@ class AppLauncherState {
     }
 
     private fun loadApps() {
+        if (configFile.exists()) {
+            try {
+                _apps.value = json.decodeFromString<List<AppEntry>>(configFile.readText())
+                return
+            } catch (e: Exception) {
+                AppLogger.error("Failed to load apps from ${configFile.path}", e)
+            }
+        }
+        // 本体が壊れている場合はバックアップから復元する
+        val backup = backupFile(configFile)
         try {
-            if (configFile.exists()) {
-                val content = configFile.readText()
-                _apps.value = json.decodeFromString<List<AppEntry>>(content)
+            if (backup.exists()) {
+                _apps.value = json.decodeFromString<List<AppEntry>>(backup.readText())
+                AppLogger.warn("Recovered apps from backup ${backup.path}")
             }
         } catch (e: Exception) {
-            AppLogger.error("Failed to load apps from ${configFile.path}", e)
+            AppLogger.error("Failed to load apps from backup ${backup.path}", e)
+        }
+    }
+
+    private fun backupFile(file: File): File =
+        File(file.parentFile, file.name + ".bak")
+
+    /**
+     * 一時ファイルへ書いてからリネームする事で、書き込み中に落ちても
+     * 既存ファイルが壊れないようにする（可能ならアトミックリネーム）。
+     */
+    private fun writeFileAtomic(file: File, content: String) {
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(content)
+        try {
+            Files.move(
+                tmp.toPath(), file.toPath(),
+                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE
+            )
+        } catch (e: Exception) {
+            // ATOMIC_MOVE 非対応のファイルシステムでは通常のリネームにフォールバック
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
     }
 
     private fun saveApps() {
         try {
             configFile.parentFile?.mkdirs()
-            configFile.writeText(json.encodeToString(_apps.value))
+            // 上書き前にバックアップを残す（破損時の復元用）
+            if (configFile.exists()) {
+                runCatching {
+                    configFile.copyTo(backupFile(configFile), overwrite = true)
+                }
+            }
+            writeFileAtomic(configFile, json.encodeToString(_apps.value))
             setFilePermissionsOwnerOnly(configFile)
         } catch (e: Exception) {
             AppLogger.error("Failed to save apps to ${configFile.path}", e)
@@ -131,7 +170,7 @@ class AppLauncherState {
     private fun saveSettings() {
         try {
             settingsFile.parentFile?.mkdirs()
-            settingsFile.writeText(json.encodeToString(AppSettings(viewMode = _viewMode.value)))
+            writeFileAtomic(settingsFile, json.encodeToString(AppSettings(viewMode = _viewMode.value)))
             setFilePermissionsOwnerOnly(settingsFile)
         } catch (e: Exception) {
             AppLogger.error("Failed to save settings to ${settingsFile.path}", e)
@@ -175,16 +214,28 @@ class AppLauncherState {
         }
     }
 
-    fun addApp(entry: AppEntry) {
-        if (_apps.value.none { it.path.equals(entry.path, ignoreCase = true) }) {
-            _apps.value = _apps.value + entry
-            saveApps()
-            updateDerived()
-        }
+    /** 追加に成功したら true。同じパスが既に登録済みなら false。 */
+    fun addApp(entry: AppEntry): Boolean {
+        if (_apps.value.any { it.path.equals(entry.path, ignoreCase = true) }) return false
+        _apps.value = _apps.value + entry
+        saveApps()
+        updateDerived()
+        return true
+    }
+
+    /** 削除の取り消し用: 指定インデックスにエントリを戻す。 */
+    fun insertAppAt(entry: AppEntry, index: Int) {
+        val list = _apps.value.toMutableList()
+        list.add(index.coerceIn(0, list.size), entry)
+        _apps.value = list
+        saveApps()
+        updateDerived()
     }
 
     fun removeApp(id: String) {
+        val entry = _apps.value.firstOrNull { it.id == id }
         _apps.value = _apps.value.filter { it.id != id }
+        if (entry != null) IconExtractor.evict(entry.path)
         saveApps()
         updateDerived()
     }

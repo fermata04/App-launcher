@@ -21,6 +21,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -64,6 +65,7 @@ fun AppListItem(
     onDragStart: () -> Unit,
     onDrag: (Float) -> Unit,
     onDragEnd: () -> Unit,
+    onHeightChanged: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showContextMenu by remember { mutableStateOf(false) }
@@ -106,6 +108,10 @@ fun AppListItem(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                val h = coords.size.height
+                if (h > 0) onHeightChanged(h.toFloat())
+            }
             .zIndex(if (isDragging) 1f else 0f)
             .offset { IntOffset(0, (if (isDragging) dragOffset else targetOffset).roundToInt()) }
             .scale(scale)
@@ -294,15 +300,22 @@ fun AppListItem(
 }
 
 @Composable
-fun AppIcon(path: String, modifier: Modifier = Modifier) {
+fun AppIcon(path: String, modifier: Modifier = Modifier, size: Int = 32) {
     var icon by remember(path) { mutableStateOf<ImageBitmap?>(null) }
+    // 実際の描画サイズ（デバイスピクセル）まで大きくしていく。
+    // 固定サイズだとディスプレイの拡大率で引き伸ばされぼやけるため。
+    var requestedSize by remember(path) { mutableStateOf(size) }
 
-    LaunchedEffect(path) {
-        icon = IconExtractor.getIconBitmap(path)
+    LaunchedEffect(path, requestedSize) {
+        icon = IconExtractor.getIconBitmap(path, requestedSize)
     }
 
     Box(
         modifier = modifier
+            .onGloballyPositioned { coords ->
+                val px = maxOf(coords.size.width, coords.size.height)
+                if (px in 1..192 && px > requestedSize) requestedSize = px
+            }
             .clip(RoundedCornerShape(4.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center
@@ -357,6 +370,7 @@ fun AppGridItem(
         // App icon fills the cell
         AppIcon(
             path = entry.path,
+            size = 64,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(16.dp)
@@ -440,6 +454,7 @@ fun RecentAppItem(
     ) {
         AppIcon(
             path = entry.path,
+            size = 48,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(12.dp)
